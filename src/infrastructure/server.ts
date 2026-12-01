@@ -10,6 +10,7 @@ import { donationCheckoutRoutes } from '../interface/routes/donationCheckoutRout
 import { tasksCheckoutRoutes } from '../interface/routes/tasksCheckoutRoute';
 import { mapsCheckoutRoutes } from '../interface/routes/mapsCheckoutRoutes';
 import { booksCheckoutRouter } from '../interface/routes/booksCheckoutRoute';
+import { deviceCheckoutRoutes } from '../interface/routes/deviceCheckoutRoutes';
 
 const app = express();
 app.use(cors());
@@ -25,6 +26,7 @@ app.use(
   tasksCheckoutRoutes,
   mapsCheckoutRoutes,
   booksCheckoutRouter,
+  deviceCheckoutRoutes,
 );
 app.use(errorHandler);
 // setupSwagger(app);

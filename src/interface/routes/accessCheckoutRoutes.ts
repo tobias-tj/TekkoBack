@@ -54,6 +54,13 @@ router.get(
 );
 
 router.post(
+  '/login',
+  [...parentLoginValidation],
+  (req: Request, res: Response, next: NextFunction) =>
+    accessCheckoutController.loginCheckoutProcess(req, res, next),
+);
+
+router.post(
   '/loginAdmin',
   [...parentLoginValidation],
   (req: Request, res: Response, next: NextFunction) =>

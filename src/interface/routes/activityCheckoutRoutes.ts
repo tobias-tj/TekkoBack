@@ -6,10 +6,14 @@ import { CreateActivity } from '../../usecases/activity/createActivity';
 import { GetActivity } from '../../usecases/activity/getActivity';
 import { GetActivityByKids } from '../../usecases/activity/getActivityByKid';
 import { UpdateActivityStatusById } from '../../usecases/activity/updateActivityStatusById';
+import { ManageDeviceRepository } from '../../infrastructure/repositories/devices/ManageDeviceRepository';
+import { NotifyFamilyDevices } from '../../usecases/devices/notifyFamilyDevices';
 
 const router = Router();
 
 const manageActivityRepository = new ManageActivityRepository();
+const manageDeviceRepository = new ManageDeviceRepository();
+const notifyFamilyDevices = new NotifyFamilyDevices(manageDeviceRepository);
 const createActivityDetails = new CreateActivityDetails(
   manageActivityRepository,
 );
@@ -26,6 +30,7 @@ const activityCheckoutController = new ActivityCheckoutController(
   getActivity,
   getActivityKid,
   updateActivityStatus,
+  notifyFamilyDevices,
 );
 
 router.post(

@@ -8,10 +8,14 @@ import { UpdateStatus } from '../../usecases/tasks/update_status';
 import { getTaskByKidsValidation } from '../../domain/interfaces/middleware/getTaskByKidsValidation';
 import { GetTasksByKid } from '../../usecases/tasks/get_tasks_by_kid';
 import { DeleteTasksByKid } from '../../usecases/tasks/delete_tasks_by_kid';
+import { ManageDeviceRepository } from '../../infrastructure/repositories/devices/ManageDeviceRepository';
+import { NotifyFamilyDevices } from '../../usecases/devices/notifyFamilyDevices';
 
 const router = Router();
 
 const manageTaskRepository = new ManageTaskRepository();
+const manageDeviceRepository = new ManageDeviceRepository();
+const notifyFamilyDevices = new NotifyFamilyDevices(manageDeviceRepository);
 
 const createTask = new CreateTasks(manageTaskRepository);
 
@@ -26,6 +30,7 @@ const taskCheckoutController = new TasksCheckoutController(
   updateStatusTask,
   getTasksByChildId,
   deleteTaskByKid,
+  notifyFamilyDevices,
 );
 
 router.post(
