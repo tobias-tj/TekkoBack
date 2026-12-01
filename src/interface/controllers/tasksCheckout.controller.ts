@@ -8,6 +8,7 @@ import { GetTasksByKid } from '../../usecases/tasks/get_tasks_by_kid';
 import { GetTaskListByKidResponse } from '../../domain/interfaces/dto/tasks/GetTaskListByKidResponse';
 import { decodeToken } from '../../domain/interfaces/middleware/jwtMiddleware';
 import { DeleteTasksByKid } from '../../usecases/tasks/delete_tasks_by_kid';
+import { NotifyFamilyDevices } from '../../usecases/devices/notifyFamilyDevices';
 
 export class TasksCheckoutController {
   constructor(
@@ -15,6 +16,7 @@ export class TasksCheckoutController {
     private updateStatusTaskUseCase: UpdateStatus,
     private getTasksByKidUseCase: GetTasksByKid,
     private deleteTaskByKidUseCase: DeleteTasksByKid,
+    private notifyFamilyDevices?: NotifyFamilyDevices,
   ) {}
 
   async createTaskData(req: Request, res: Response, next: NextFunction) {
@@ -71,6 +73,25 @@ export class TasksCheckoutController {
 
       logger.info(`Tarea creada con ID: ${taskId}`);
 
+      const excludeInstallationId =
+        typeof req.headers['x-installation-id'] === 'string'
+          ? req.headers['x-installation-id']
+          : undefined;
+
+      await this.notifyFamilyDevices?.execute({
+        parentId: Number(decoded.parentId),
+        roles: ['CHILD', 'SHARED'],
+        preferenceColumn: 'notify_tasks',
+        excludeInstallationId,
+        title: '¡Nuevo reto en Tekko!',
+        body: 'Hay un ejercicio de matemáticas listo para jugar.',
+        data: {
+          route: 'tasks',
+          type: 'TASK_CREATED',
+          eventId: `task_created_${taskId}`,
+        },
+      });
+
       return res.status(201).json({
         success: true,
         message: 'Tarea creada exitosamente',
@@ -116,18 +137,61 @@ export class TasksCheckoutController {
 
       const { taskId, childAnswer } = req.body;
 
-      const taskStatus = await this.updateStatusTaskUseCase.execute(
-        taskId,
-        childAnswer,
+      const result = await this.updateStatusTaskUseCase.execute(
+        Number(taskId),
+        Number(childAnswer),
+        Number(decoded.childrenId),
       );
 
-      if (taskStatus) {
-        res.status(200).json({ data: 'Estado de tarea actualizada con Exito' });
-      } else {
-        res
-          .status(200)
-          .json({ data: 'No se ha encontrado la tarea solicitada' });
+      if (!result.found) {
+        return res.status(404).json({
+          success: false,
+          message: 'No se ha encontrado la tarea solicitada.',
+          errorCode: 'NOT_FOUND',
+        });
       }
+
+      const leveledUp = Boolean(
+        result.updated &&
+          result.experience &&
+          result.previousLevel !== undefined &&
+          result.experience.level > result.previousLevel,
+      );
+
+      if (result.updated) {
+        const excludeInstallationId =
+          typeof req.headers['x-installation-id'] === 'string'
+            ? req.headers['x-installation-id']
+            : undefined;
+
+        await this.notifyFamilyDevices?.execute({
+          parentId: Number(decoded.parentId),
+          roles: ['PARENT', 'SHARED'],
+          preferenceColumn: 'notify_completions',
+          excludeInstallationId,
+          title: leveledUp
+            ? '¡Nuevo nivel en Tekko!'
+            : '¡Reto completado en Tekko!',
+          body: leveledUp
+            ? 'Se completó una tarea matemática y alcanzó un nuevo nivel.'
+            : 'Se resolvió una tarea matemática en Tekko.',
+          data: {
+            route: 'adminTask',
+            type: leveledUp ? 'LEVEL_UP' : 'TASK_COMPLETED',
+            eventId: `task_completed_${taskId}`,
+          },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: 'Estado de tarea actualizada con Exito',
+        alreadyCompleted: result.alreadyCompleted,
+        isCorrect: result.isCorrect,
+        earnedExp: result.earnedExp,
+        leveledUp,
+        experience: result.experience,
+      });
     } catch (error) {
       logger.error('Error en updateStatusTask:', error);
       next(error);

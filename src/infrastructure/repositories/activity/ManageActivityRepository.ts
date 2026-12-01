@@ -2,7 +2,11 @@ import { CreateActivityDetailsDto } from '../../../domain/interfaces/dto/activit
 import { CreateActivityDto } from '../../../domain/interfaces/dto/activity/CreateActivityDto';
 import { GetActivityDto } from '../../../domain/interfaces/dto/activity/GetActivityDto';
 import { GetActivityKidDto } from '../../../domain/interfaces/dto/activity/GetActivityKidDto';
-import { ManageActivityRepo } from '../../../domain/interfaces/repositories/ManageActivityRepo';
+import { ExperienceDto } from '../../../domain/interfaces/dto/kids/ExperienceDto';
+import {
+  ActivityCompletionResult,
+  ManageActivityRepo,
+} from '../../../domain/interfaces/repositories/ManageActivityRepo';
 import { pool } from '../../database/dbConnection';
 import { logger } from '../../logger';
 
@@ -231,31 +235,157 @@ export class ManageActivityRepository implements ManageActivityRepo {
     }
   }
 
-  async updateActivityStatus(activityId: number): Promise<boolean> {
+  /**
+   * Marca una actividad como completada de forma transaccional e idempotente.
+   *
+   * Flujo dentro de la transacción:
+   * 1. Verifica que la actividad exista y pertenezca al niño (`children_id`).
+   * 2. Si ya estaba `COMPLETED`, no suma XP ni vuelve a notificar (`updated: false`).
+   * 3. Si estaba `PENDING`, pasa a `COMPLETED`, suma `experience_activity` en
+   *    `ninos.exp` y devuelve el snapshot actualizado usando `obtener_nivel_info`.
+   */
+  async updateActivityStatus(
+    activityId: number,
+    childrenId: number,
+  ): Promise<ActivityCompletionResult> {
+    const client = await pool.connect();
+
     try {
       logger.info(
-        `Inicia proceso para actualizar la actividad con ID: ${activityId}`,
+        `Inicia transacción idempotente para completar actividad ID: ${activityId}`,
+      );
+      await client.query('BEGIN');
+
+      const activityCheck = await client.query(
+        `
+        SELECT a.status, da.experience_activity
+        FROM actividades a
+        JOIN detalles_actividades da
+          ON da.activity_detail_id = a.activity_detail_id
+        WHERE a.activity_id = $1
+          AND a.children_id = $2
+        FOR UPDATE OF a
+        `,
+        [activityId, childrenId],
       );
 
-      const queryUpdateActivity = `
-        UPDATE Actividades 
-        SET status = 'COMPLETED' 
-        WHERE activity_id = $1
-        RETURNING *;
-      `;
-
-      const result = await pool.query(queryUpdateActivity, [activityId]);
-
-      if (result.rows.length === 0) {
-        logger.warn(`No se encontró ninguna actividad con ID: ${activityId}`);
-        return false;
+      if (activityCheck.rows.length === 0) {
+        await client.query('ROLLBACK');
+        logger.warn(
+          `No se encontró actividad ID=${activityId} para childrenId=${childrenId}`,
+        );
+        return {
+          found: false,
+          updated: false,
+          alreadyCompleted: false,
+          earnedExp: 0,
+        };
       }
 
-      logger.info(`Actividad con ID: ${activityId} actualizada con éxito`);
-      return true;
+      const activityRow = activityCheck.rows[0];
+
+      const currentExpRes = await client.query(
+        `
+        SELECT
+          full_name,
+          exp,
+          (obtener_nivel_info(exp)).nivel_actual AS level,
+          (obtener_nivel_info(exp)).exp_faltante AS exp_next_level,
+          (obtener_nivel_info(exp)).siguiente_nivel AS next_level
+        FROM ninos
+        WHERE children_id = $1
+        FOR UPDATE
+        `,
+        [childrenId],
+      );
+
+      const currentRow = currentExpRes.rows[0];
+      const previousLevel = currentRow ? Number(currentRow.level) : 1;
+
+      if (activityRow.status !== 'PENDING') {
+        await client.query('COMMIT');
+        const snapshot = currentRow
+          ? new ExperienceDto(
+              currentRow.full_name,
+              Number(currentRow.exp),
+              Number(currentRow.level),
+              Number(currentRow.exp_next_level),
+              Number(currentRow.next_level),
+            )
+          : undefined;
+
+        return {
+          found: true,
+          updated: false,
+          alreadyCompleted: true,
+          earnedExp: 0,
+          previousLevel,
+          experience: snapshot,
+        };
+      }
+
+      await client.query(
+        `
+        UPDATE actividades
+        SET status = 'COMPLETED'
+        WHERE activity_id = $1
+          AND children_id = $2
+          AND status = 'PENDING'
+        `,
+        [activityId, childrenId],
+      );
+
+      const earnedExp = Math.max(
+        0,
+        Number(activityRow.experience_activity) || 0,
+      );
+
+      const updatedExpRes = await client.query(
+        `
+        UPDATE ninos
+        SET exp = exp + $1
+        WHERE children_id = $2
+        RETURNING
+          full_name,
+          exp,
+          (obtener_nivel_info(exp)).nivel_actual AS level,
+          (obtener_nivel_info(exp)).exp_faltante AS exp_next_level,
+          (obtener_nivel_info(exp)).siguiente_nivel AS next_level
+        `,
+        [earnedExp, childrenId],
+      );
+
+      await client.query('COMMIT');
+
+      const updatedRow = updatedExpRes.rows[0];
+      const experience = updatedRow
+        ? new ExperienceDto(
+            updatedRow.full_name,
+            Number(updatedRow.exp),
+            Number(updatedRow.level),
+            Number(updatedRow.exp_next_level),
+            Number(updatedRow.next_level),
+          )
+        : undefined;
+
+      logger.info(
+        `Actividad ID=${activityId} completada (+${earnedExp} XP). Nivel ${previousLevel} -> ${experience?.level ?? previousLevel}`,
+      );
+
+      return {
+        found: true,
+        updated: true,
+        alreadyCompleted: false,
+        earnedExp,
+        previousLevel,
+        experience,
+      };
     } catch (error) {
-      logger.error('Error actualizando la actividad', { error });
+      await client.query('ROLLBACK');
+      logger.error('Error actualizando la actividad en transacción', { error });
       throw new Error('Error actualizando la actividad en la base de datos');
+    } finally {
+      client.release();
     }
   }
 }

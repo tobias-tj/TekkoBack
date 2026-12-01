@@ -10,6 +10,7 @@ import { GetActivity } from '../../usecases/activity/getActivity';
 import { GetActivityByKids } from '../../usecases/activity/getActivityByKid';
 import { UpdateActivityStatusById } from '../../usecases/activity/updateActivityStatusById';
 import { decodeToken } from '../../domain/interfaces/middleware/jwtMiddleware';
+import { NotifyFamilyDevices } from '../../usecases/devices/notifyFamilyDevices';
 
 export class ActivityCheckoutController {
   constructor(
@@ -18,6 +19,7 @@ export class ActivityCheckoutController {
     private getActivityUseCase: GetActivity,
     private getActivityKidUseCase: GetActivityByKids,
     private updateActivityStatusUseCase: UpdateActivityStatusById,
+    private notifyFamilyDevices?: NotifyFamilyDevices,
   ) {}
 
   async createActivityData(req: Request, res: Response, next: NextFunction) {
@@ -85,6 +87,27 @@ export class ActivityCheckoutController {
       }
 
       logger.info(`Actividad creada con ID: ${activityId}`);
+
+      // Enviamos push al dispositivo del niño (o compartido) sin bloquear ni
+      // abortar la creación si FCM no tiene tokens registrados.
+      const excludeInstallationId =
+        typeof req.headers['x-installation-id'] === 'string'
+          ? req.headers['x-installation-id']
+          : undefined;
+
+      await this.notifyFamilyDevices?.execute({
+        parentId: Number(decoded.parentId),
+        roles: ['CHILD', 'SHARED'],
+        preferenceColumn: 'notify_activities',
+        excludeInstallationId,
+        title: '¡Nueva aventura en Tekko!',
+        body: 'Tienes una nueva actividad esperándote hoy.',
+        data: {
+          route: 'calendar',
+          type: 'ACTIVITY_CREATED',
+          eventId: `activity_created_${activityId}`,
+        },
+      });
 
       return res.status(201).json({
         success: true,
@@ -245,16 +268,61 @@ export class ActivityCheckoutController {
           .json({ error: 'Error autenticando Token, faltan datos' });
       }
 
-      const activityStatus =
-        await this.updateActivityStatusUseCase.execute(activityId);
-      logger.info('Actividad actualizado con exito');
-      if (activityStatus) {
-        res.status(200).json({ data: 'Actividad actualizado con Exito' });
-      } else {
-        res
-          .status(200)
-          .json({ data: 'No se ha encontrado la Actividad solicitada' });
+      const result = await this.updateActivityStatusUseCase.execute(
+        Number(activityId),
+        Number(decoded.childrenId),
+      );
+
+      if (!result.found) {
+        return res.status(404).json({
+          success: false,
+          message: 'No se ha encontrado la actividad solicitada.',
+          errorCode: 'NOT_FOUND',
+        });
       }
+
+      const leveledUp = Boolean(
+        result.updated &&
+          result.experience &&
+          result.previousLevel !== undefined &&
+          result.experience.level > result.previousLevel,
+      );
+
+      // Solo notificamos a los dispositivos de adultos cuando la actividad pasó
+      // por primera vez de PENDING a COMPLETED (evita duplicados en reintentos).
+      if (result.updated) {
+        const excludeInstallationId =
+          typeof req.headers['x-installation-id'] === 'string'
+            ? req.headers['x-installation-id']
+            : undefined;
+
+        await this.notifyFamilyDevices?.execute({
+          parentId: Number(decoded.parentId),
+          roles: ['PARENT', 'SHARED'],
+          preferenceColumn: 'notify_completions',
+          excludeInstallationId,
+          title: leveledUp
+            ? '¡Nuevo nivel en Tekko!'
+            : '¡Actividad completada en Tekko!',
+          body: leveledUp
+            ? 'Se completó una actividad y alcanzó un nuevo nivel.'
+            : 'Se completó una actividad de la agenda de hoy.',
+          data: {
+            route: 'adminHome',
+            type: leveledUp ? 'LEVEL_UP' : 'ACTIVITY_COMPLETED',
+            eventId: `activity_completed_${activityId}`,
+          },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: 'Actividad actualizado con Exito',
+        alreadyCompleted: result.alreadyCompleted,
+        earnedExp: result.earnedExp,
+        leveledUp,
+        experience: result.experience,
+      });
     } catch (error) {
       logger.error('Error actualizando la Actividad', { error });
       next(error);
