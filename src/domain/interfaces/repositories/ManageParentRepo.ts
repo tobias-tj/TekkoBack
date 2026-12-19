@@ -14,7 +14,9 @@ export interface ManageParentRepo {
   }>;
   registerGoogle(
     createParentDto: CreateParentDto,
-  ): Promise<{ parentId: number | null; error?: string }>;
+    nameKid: string,
+    ageKid: number,
+  ): Promise<{ parentId: number | null; childrenId?: number; error?: string }>;
   loginGoogle(email: string): Promise<{
     parentId: number | null;
     childrenId: number | null;

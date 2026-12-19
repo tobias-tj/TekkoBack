@@ -163,7 +163,9 @@ export class ManageParentRepository implements ManageParentRepo {
 
   async registerGoogle(
     createParentDto: CreateParentDto,
-  ): Promise<{ parentId: number | null; error?: string }> {
+    nameKid: string,
+    ageKid: number,
+  ): Promise<{ parentId: number | null; childrenId?: number; error?: string }> {
     const client = await pool.connect();
 
     try {
@@ -172,16 +174,28 @@ export class ManageParentRepository implements ManageParentRepo {
 
       // Verificar si el email ya existe
       const emailCheck = await client.query(
-        'SELECT 1 FROM padres WHERE LOWER(email) = LOWER($1) LIMIT 1',
+        'SELECT parent_id FROM padres WHERE LOWER(email) = LOWER($1) LIMIT 1 FOR UPDATE',
         [createParentDto.email],
       );
 
       if (emailCheck.rows.length > 0) {
-        logger.warn(
-          `Intento de registro fallido - Email ya existe: ${createParentDto.email}`,
+        const parentId = emailCheck.rows[0].parent_id;
+        const existingKid = await client.query(
+          'SELECT children_id FROM ninos WHERE parent_id = $1 LIMIT 1',
+          [parentId],
         );
-        await client.query('ROLLBACK');
-        return { parentId: null, error: 'EMAIL_ALREADY_EXISTS' };
+        const kid = existingKid.rows.length
+          ? existingKid
+          : await client.query(
+              'INSERT INTO ninos (full_name, age, parent_id) VALUES ($1, $2, $3) RETURNING children_id',
+              [nameKid, ageKid, parentId],
+            );
+        const childrenId = kid.rows[0]?.children_id;
+        if (!childrenId) {
+          throw new Error('No se pudo registrar el perfil infantil');
+        }
+        await client.query('COMMIT');
+        return { parentId, childrenId };
       }
 
       // Hash de una contraseña aleatoria para cumplir con el DTO
@@ -206,10 +220,18 @@ export class ManageParentRepository implements ManageParentRepo {
         throw new Error('No se pudo obtener el ID del padre/madre insertado');
       }
 
+      const kid = await client.query(
+        'INSERT INTO ninos (full_name, age, parent_id) VALUES ($1, $2, $3) RETURNING children_id',
+        [nameKid, ageKid, insertedId],
+      );
+      const childrenId = kid.rows[0]?.children_id;
+      if (!childrenId) {
+        throw new Error('No se pudo registrar el perfil infantil');
+      }
       await client.query('COMMIT');
       logger.info(`Registro exitoso desde google padre: ${insertedId}`);
 
-      return { parentId: insertedId };
+      return { parentId: insertedId, childrenId };
     } catch (error: any) {
       await client.query('ROLLBACK');
 
