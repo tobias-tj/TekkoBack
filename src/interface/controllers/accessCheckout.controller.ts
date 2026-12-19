@@ -227,12 +227,12 @@ export class AccessCheckoutController {
 
   async authGoogle(req: Request, res: Response, next: NextFunction) {
     try {
-      const { idToken } = req.body;
+      const { idToken, nameKid, ageKid } = req.body;
 
-      if (!idToken) {
+      if (typeof idToken !== 'string' || !idToken.trim()) {
         return res.status(400).json({
           success: false,
-          message: 'El token de Clerk es requerido',
+          message: 'El token de Google es requerido',
         });
       }
 
@@ -282,7 +282,27 @@ export class AccessCheckoutController {
         });
       }
 
-      // No existe el usuario, proceder al registro
+      // Una cuenta nueva o incompleta necesita los datos del perfil infantil.
+      if (nameKid === undefined && ageKid === undefined) {
+        return res.status(200).json({
+          success: true,
+          data: { requiresChildProfile: true },
+        });
+      }
+      if (
+        typeof nameKid !== 'string' ||
+        !nameKid.trim() ||
+        typeof ageKid !== 'number' ||
+        !Number.isInteger(ageKid) ||
+        ageKid < 0 ||
+        ageKid > 17
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'Ingresa el nombre del niño y una edad válida de 0 a 17 años.',
+        });
+      }
+
       const pinSecurity = generatePinSecurity(8);
       // Generamos una contraseña aleatoria para cumplir con el DTO
       const randomPassword = crypto.randomUUID();
@@ -294,36 +314,30 @@ export class AccessCheckoutController {
         name || 'Sin Nombre',
       );
 
-      const parentResult =
-        await this.registerParentUseCase.executeRegisterGoogle(parentDTO);
+      let parentResult = await this.registerParentUseCase.executeRegisterGoogle(
+        parentDTO,
+        nameKid.trim(),
+        ageKid,
+      );
+      if (parentResult.error === 'EMAIL_ALREADY_EXISTS') {
+        parentResult = await this.registerParentUseCase.executeRegisterGoogle(
+          parentDTO,
+          nameKid.trim(),
+          ageKid,
+        );
+      }
 
-      if (!parentResult.parentId) {
+      if (!parentResult.parentId || !parentResult.childrenId) {
         return res.status(500).json({
           success: false,
           message: 'Error al registrar la cuenta del padre con Google',
         });
       }
 
-      // Crear un niño por defecto o manejar según la lógica de la aplicación
-      const createKidsDTO = new CreateKidDto(
-        'Niñ@ de ' + (name || 'Sin Nombre'),
-        5, // Edad por defecto o manejar según la lógica
-        parentResult.parentId,
-      );
-
-      const kidId = await this.registerKidUseCase.execute(createKidsDTO);
-
-      if (!kidId) {
-        return res.status(500).json({
-          success: false,
-          message: 'Error al registrar el perfil del niño con Google',
-        });
-      }
-
       const token = jwt.sign(
         {
           parentId: parentResult.parentId,
-          childrenId: kidId,
+          childrenId: parentResult.childrenId,
           email: email,
         },
         SECRET_KEY || '',

@@ -8,7 +8,11 @@ export class RegisterParent {
     return await this.manageParent.register(createParentDto);
   }
 
-  async executeRegisterGoogle(createParentDto: CreateParentDto) {
-    return await this.manageParent.registerGoogle(createParentDto);
+  async executeRegisterGoogle(
+    createParentDto: CreateParentDto,
+    nameKid: string,
+    ageKid: number,
+  ) {
+    return await this.manageParent.registerGoogle(createParentDto, nameKid, ageKid);
   }
 }
