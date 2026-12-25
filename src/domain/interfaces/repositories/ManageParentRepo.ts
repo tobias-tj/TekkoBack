@@ -22,6 +22,16 @@ export interface ManageParentRepo {
     childrenId: number | null;
     error?: string;
   }>;
+  registerApple(
+    createParentDto: CreateParentDto,
+    nameKid: string,
+    ageKid: number,
+  ): Promise<{ parentId: number | null; childrenId?: number; error?: string }>;
+  loginApple(email: string): Promise<{
+    parentId: number | null;
+    childrenId: number | null;
+    error?: string;
+  }>;
   securityPin(
     pinSecurity: string,
     parentId: number,
@@ -37,4 +47,5 @@ export interface ManageParentRepo {
     password: string,
   ): Promise<{ parentId: number | null; error?: string }>;
   isParentAdmin(parentId: number): Promise<{ isAdmin: boolean }>;
+  deleteAccount(parentId: number): Promise<{ deleted: boolean }>;
 }

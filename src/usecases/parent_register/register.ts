@@ -15,4 +15,12 @@ export class RegisterParent {
   ) {
     return await this.manageParent.registerGoogle(createParentDto, nameKid, ageKid);
   }
+
+  async executeRegisterApple(
+    createParentDto: CreateParentDto,
+    nameKid: string,
+    ageKid: number,
+  ) {
+    return await this.manageParent.registerApple(createParentDto, nameKid, ageKid);
+  }
 }

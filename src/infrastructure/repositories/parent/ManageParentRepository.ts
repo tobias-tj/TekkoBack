@@ -166,10 +166,27 @@ export class ManageParentRepository implements ManageParentRepo {
     nameKid: string,
     ageKid: number,
   ): Promise<{ parentId: number | null; childrenId?: number; error?: string }> {
+    return this.registerSocial(createParentDto, nameKid, ageKid, 'Google');
+  }
+
+  async registerApple(
+    createParentDto: CreateParentDto,
+    nameKid: string,
+    ageKid: number,
+  ): Promise<{ parentId: number | null; childrenId?: number; error?: string }> {
+    return this.registerSocial(createParentDto, nameKid, ageKid, 'Apple');
+  }
+
+  private async registerSocial(
+    createParentDto: CreateParentDto,
+    nameKid: string,
+    ageKid: number,
+    provider: string,
+  ): Promise<{ parentId: number | null; childrenId?: number; error?: string }> {
     const client = await pool.connect();
 
     try {
-      logger.info('Registro via Google para padre/madre');
+      logger.info(`Registro via ${provider} para padre/madre`);
       await client.query('BEGIN');
 
       // Verificar si el email ya existe
@@ -229,7 +246,7 @@ export class ManageParentRepository implements ManageParentRepo {
         throw new Error('No se pudo registrar el perfil infantil');
       }
       await client.query('COMMIT');
-      logger.info(`Registro exitoso desde google padre: ${insertedId}`);
+      logger.info(`Registro exitoso desde ${provider} padre: ${insertedId}`);
 
       return { parentId: insertedId, childrenId };
     } catch (error: any) {
@@ -262,10 +279,29 @@ export class ManageParentRepository implements ManageParentRepo {
     childrenId: number | null;
     error?: string;
   }> {
+    return this.loginSocial(email, 'Google');
+  }
+
+  async loginApple(email: string): Promise<{
+    parentId: number | null;
+    childrenId: number | null;
+    error?: string;
+  }> {
+    return this.loginSocial(email, 'Apple');
+  }
+
+  private async loginSocial(
+    email: string,
+    provider: string,
+  ): Promise<{
+    parentId: number | null;
+    childrenId: number | null;
+    error?: string;
+  }> {
     const client = await pool.connect();
 
     try {
-      logger.info(`Iniciando proceso de login via Google para email: ${email}`);
+      logger.info(`Iniciando proceso de login via ${provider} para email: ${email}`);
       await client.query('BEGIN');
 
       // 1. Verificar credenciales del padre/madre
@@ -306,7 +342,7 @@ export class ManageParentRepository implements ManageParentRepo {
       const childrenId = childrenQuery.rows[0].children_id;
       await client.query('COMMIT');
       logger.info(
-        `Login exitoso via Google para parentId: ${parent.parent_id} con childrenId: ${childrenId}`,
+        `Login exitoso via ${provider} para parentId: ${parent.parent_id} con childrenId: ${childrenId}`,
       );
 
       return {
@@ -315,7 +351,7 @@ export class ManageParentRepository implements ManageParentRepo {
       };
     } catch (error) {
       await client.query('ROLLBACK');
-      logger.error(`Error durante login via Google email ${email}:`, error);
+      logger.error(`Error durante login via ${provider} email ${email}:`, error);
       throw error;
     } finally {
       client.release();
@@ -525,6 +561,112 @@ export class ManageParentRepository implements ManageParentRepo {
         `Error verificando isadmin para parentId ${parentId}`,
         error,
       );
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Elimina de forma transaccional e íntegra la cuenta adulta (`padres`),
+   * el perfil infantil asociado (`ninos`) y todos los registros dependientes
+   * (dispositivos FCM, tareas, actividades/detalles, libros bloqueados y mapas).
+   */
+  async deleteAccount(parentId: number): Promise<{ deleted: boolean }> {
+    const client = await pool.connect();
+
+    try {
+      logger.info(`Iniciando eliminación completa de cuenta parentId=${parentId}`);
+      await client.query('BEGIN');
+
+      const parentCheck = await client.query(
+        'SELECT parent_id FROM padres WHERE parent_id = $1 FOR UPDATE',
+        [parentId],
+      );
+
+      if (parentCheck.rows.length === 0) {
+        await client.query('ROLLBACK');
+        logger.warn(`No se encontró cuenta padre para eliminar parentId=${parentId}`);
+        return { deleted: false };
+      }
+
+      const kidsResult = await client.query(
+        'SELECT children_id FROM ninos WHERE parent_id = $1 FOR UPDATE',
+        [parentId],
+      );
+      const childIds = kidsResult.rows.map((row) => Number(row.children_id));
+
+      if (childIds.length > 0) {
+        await client.query(
+          `DELETE FROM dispositivos_fcm
+           WHERE parent_id = $1 OR children_id = ANY($2::int[])`,
+          [parentId, childIds],
+        );
+        await client.query(
+          'DELETE FROM libros_bloqueados WHERE children_id = ANY($1::int[])',
+          [childIds],
+        );
+        await client.query(
+          'DELETE FROM tareas WHERE child_id = ANY($1::int[])',
+          [childIds],
+        );
+      } else {
+        await client.query(
+          'DELETE FROM dispositivos_fcm WHERE parent_id = $1',
+          [parentId],
+        );
+      }
+
+      const deletedActivities =
+        childIds.length > 0
+          ? await client.query(
+              `DELETE FROM actividades
+               WHERE parent_id = $1 OR children_id = ANY($2::int[])
+               RETURNING activity_detail_id`,
+              [parentId, childIds],
+            )
+          : await client.query(
+              `DELETE FROM actividades
+               WHERE parent_id = $1
+               RETURNING activity_detail_id`,
+              [parentId],
+            );
+
+      const activityDetailIds = Array.from(
+        new Set(
+          deletedActivities.rows
+            .map((row) => Number(row.activity_detail_id))
+            .filter((id) => Number.isFinite(id)),
+        ),
+      );
+
+      if (activityDetailIds.length > 0) {
+        await client.query(
+          `DELETE FROM detalles_actividades
+           WHERE activity_detail_id = ANY($1::int[])`,
+          [activityDetailIds],
+        );
+      }
+
+      await client.query('DELETE FROM parent_locations WHERE parent_id = $1', [
+        parentId,
+      ]);
+      await client.query('DELETE FROM ninos WHERE parent_id = $1', [parentId]);
+
+      const deletedParent = await client.query(
+        'DELETE FROM padres WHERE parent_id = $1 RETURNING parent_id',
+        [parentId],
+      );
+
+      await client.query('COMMIT');
+      const deleted = (deletedParent.rowCount ?? 0) > 0;
+      logger.info(
+        `Cuenta eliminada exitosamente parentId=${parentId} (ninos=${childIds.length}, actividades=${deletedActivities.rowCount ?? 0})`,
+      );
+      return { deleted };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      logger.error(`Error eliminando cuenta parentId=${parentId}:`, error);
       throw error;
     } finally {
       client.release();
