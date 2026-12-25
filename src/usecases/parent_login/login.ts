@@ -10,6 +10,10 @@ export class LoginParent {
     return await this.manageParent.loginGoogle(email);
   }
 
+  async executeLoginApple(email: string) {
+    return await this.manageParent.loginApple(email);
+  }
+
   async executeLoginAdmin(email: string, password: string) {
     return await this.manageParent.loginAdmin(email, password);
   }

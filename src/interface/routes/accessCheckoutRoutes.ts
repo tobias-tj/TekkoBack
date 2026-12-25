@@ -16,6 +16,9 @@ import { ParentRecoveryValidation } from '../../domain/interfaces/middleware/par
 import { senderPinValidation } from '../../domain/interfaces/middleware/senderPinValidation';
 import { SendPinByEmail } from '../../usecases/send_pin_email/send_pin_by_email';
 import { authGoogleValidation } from '../../domain/interfaces/middleware/authGoogleValidation';
+import { authAppleValidation } from '../../domain/interfaces/middleware/authAppleValidation';
+import { deleteAccountValidation } from '../../domain/interfaces/middleware/deleteAccountValidation';
+import { DeleteParentAccount } from '../../usecases/parent_delete_account/deleteAccount';
 
 const router = Router();
 
@@ -35,6 +38,9 @@ const sendPinEmailUseCase = new SendPinByEmail(
   manageParentRepository,
   emailService,
 );
+const deleteParentAccountUseCase = new DeleteParentAccount(
+  manageParentRepository,
+);
 
 const accessCheckoutController = new AccessCheckoutController(
   registerParentUseCase,
@@ -44,6 +50,7 @@ const accessCheckoutController = new AccessCheckoutController(
   emailConfirmUseCase,
   resetPasswordUseCase,
   sendPinEmailUseCase,
+  deleteParentAccountUseCase,
 );
 
 router.get(
@@ -82,6 +89,13 @@ router.post(
 );
 
 router.post(
+  '/authApple',
+  [...authAppleValidation],
+  (req: Request, res: Response, next: NextFunction) =>
+    accessCheckoutController.authApple(req, res, next),
+);
+
+router.post(
   '/securityParent',
   [...ParentPinSecurityValidation],
   (req: Request, res: Response, next: NextFunction) =>
@@ -104,6 +118,13 @@ router.post(
 
 router.get('/versionApp', (req: Request, res: Response, next: NextFunction) =>
   accessCheckoutController.getAppVersion(req, res, next),
+);
+
+router.delete(
+  '/deleteAccount',
+  deleteAccountValidation,
+  (req: Request, res: Response, next: NextFunction) =>
+    accessCheckoutController.deleteAccount(req, res, next),
 );
 
 export { router as accessCheckoutRoutes };

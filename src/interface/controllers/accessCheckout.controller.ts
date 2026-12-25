@@ -16,6 +16,8 @@ import {
 import { EmailConfirm } from '../../usecases/parent_email_confirm/emailConfirm';
 import { ResetPassword } from '../../usecases/paren_reset_password/resetPassword';
 import { SendPinByEmail } from '../../usecases/send_pin_email/send_pin_by_email';
+import { DeleteParentAccount } from '../../usecases/parent_delete_account/deleteAccount';
+import { verifyAppleIdentityToken } from '../../utils/appleVerifyToken';
 import googleClient from '../../utils/googleVerifyToken';
 
 export class AccessCheckoutController {
@@ -27,6 +29,7 @@ export class AccessCheckoutController {
     private emailConfirm: EmailConfirm,
     private resetPasswordAccount: ResetPassword,
     private sendPinByEmail: SendPinByEmail,
+    private deleteParentAccount: DeleteParentAccount,
   ) {}
 
   async loginCheckoutProcess(req: Request, res: Response, next: NextFunction) {
@@ -225,6 +228,115 @@ export class AccessCheckoutController {
     }
   }
 
+  private async completeSocialAuth(
+    res: Response,
+    params: {
+      provider: 'Google' | 'Apple';
+      email: string;
+      fullName: string;
+      nameKid: unknown;
+      ageKid: unknown;
+    },
+  ) {
+    const { provider, email, fullName, nameKid, ageKid } = params;
+
+    const loginResult =
+      provider === 'Apple'
+        ? await this.loginParentUseCase.executeLoginApple(email)
+        : await this.loginParentUseCase.executeLoginGoogle(email);
+
+    if (loginResult.parentId) {
+      const token = jwt.sign(
+        {
+          parentId: loginResult.parentId,
+          childrenId: loginResult.childrenId,
+          email,
+        },
+        SECRET_KEY || '',
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: `Login con ${provider} exitoso`,
+        data: { token },
+      });
+    }
+
+    // Una cuenta nueva o incompleta necesita los datos del perfil infantil.
+    if (nameKid === undefined && ageKid === undefined) {
+      return res.status(200).json({
+        success: true,
+        data: { requiresChildProfile: true },
+      });
+    }
+
+    if (
+      typeof nameKid !== 'string' ||
+      !nameKid.trim() ||
+      typeof ageKid !== 'number' ||
+      !Number.isInteger(ageKid) ||
+      ageKid < 0 ||
+      ageKid > 17
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Ingresa el nombre del niño y una edad válida de 0 a 17 años.',
+      });
+    }
+
+    const pinSecurity = generatePinSecurity(8);
+    // Generamos una contraseña aleatoria para cumplir con el DTO.
+    const randomPassword = crypto.randomUUID();
+    const safeName = fullName.trim() || email.split('@')[0] || 'Familia Tekko';
+
+    const parentDTO = new CreateParentDto(
+      pinSecurity,
+      email,
+      randomPassword,
+      safeName,
+    );
+
+    const registerSocial = (dto: CreateParentDto) =>
+      provider === 'Apple'
+        ? this.registerParentUseCase.executeRegisterApple(
+            dto,
+            nameKid.trim(),
+            ageKid,
+          )
+        : this.registerParentUseCase.executeRegisterGoogle(
+            dto,
+            nameKid.trim(),
+            ageKid,
+          );
+
+    let parentResult = await registerSocial(parentDTO);
+    if (parentResult.error === 'EMAIL_ALREADY_EXISTS') {
+      parentResult = await registerSocial(parentDTO);
+    }
+
+    if (!parentResult.parentId || !parentResult.childrenId) {
+      return res.status(500).json({
+        success: false,
+        message: `Error al registrar la cuenta del padre con ${provider}`,
+      });
+    }
+
+    const token = jwt.sign(
+      {
+        parentId: parentResult.parentId,
+        childrenId: parentResult.childrenId,
+        email,
+      },
+      SECRET_KEY || '',
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: `Registro con ${provider} completado exitosamente`,
+      data: { token },
+    });
+  }
+
   async authGoogle(req: Request, res: Response, next: NextFunction) {
     try {
       const { idToken, nameKid, ageKid } = req.body;
@@ -251,102 +363,67 @@ export class AccessCheckoutController {
         });
       }
 
-      const email = payload.email;
-      const emailVerified = payload.email_verified;
-      const name = payload.name || 'Sin Nombre';
-
-      if (!emailVerified) {
+      if (!payload.email_verified) {
         return res.status(401).json({
           success: false,
           message: 'El correo no está verificado por Google',
         });
       }
 
-      const loginResult =
-        await this.loginParentUseCase.executeLoginGoogle(email);
+      return await this.completeSocialAuth(res, {
+        provider: 'Google',
+        email: payload.email,
+        fullName: payload.name || 'Sin Nombre',
+        nameKid,
+        ageKid,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 
-      if (loginResult.parentId) {
-        const token = jwt.sign(
-          {
-            parentId: loginResult.parentId,
-            childrenId: loginResult.childrenId,
-            email: email,
-          },
-          SECRET_KEY || '',
-        );
-
-        return res.status(200).json({
-          success: true,
-          message: 'Login con Google exitoso',
-          data: { token },
-        });
-      }
-
-      // Una cuenta nueva o incompleta necesita los datos del perfil infantil.
-      if (nameKid === undefined && ageKid === undefined) {
-        return res.status(200).json({
-          success: true,
-          data: { requiresChildProfile: true },
-        });
-      }
-      if (
-        typeof nameKid !== 'string' ||
-        !nameKid.trim() ||
-        typeof ageKid !== 'number' ||
-        !Number.isInteger(ageKid) ||
-        ageKid < 0 ||
-        ageKid > 17
-      ) {
+  async authApple(req: Request, res: Response, next: NextFunction) {
+    try {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
         return res.status(400).json({
           success: false,
-          message: 'Ingresa el nombre del niño y una edad válida de 0 a 17 años.',
+          message: 'Datos inválidos para iniciar sesión con Apple.',
+          errors: errors.array(),
         });
       }
 
-      const pinSecurity = generatePinSecurity(8);
-      // Generamos una contraseña aleatoria para cumplir con el DTO
-      const randomPassword = crypto.randomUUID();
+      const { identityToken, fullName, nameKid, ageKid } = req.body;
 
-      const parentDTO = new CreateParentDto(
-        pinSecurity,
-        email!,
-        randomPassword,
-        name || 'Sin Nombre',
-      );
-
-      let parentResult = await this.registerParentUseCase.executeRegisterGoogle(
-        parentDTO,
-        nameKid.trim(),
-        ageKid,
-      );
-      if (parentResult.error === 'EMAIL_ALREADY_EXISTS') {
-        parentResult = await this.registerParentUseCase.executeRegisterGoogle(
-          parentDTO,
-          nameKid.trim(),
-          ageKid,
-        );
-      }
-
-      if (!parentResult.parentId || !parentResult.childrenId) {
-        return res.status(500).json({
+      let applePayload;
+      try {
+        applePayload = await verifyAppleIdentityToken(identityToken);
+      } catch (verifyError) {
+        logger.warn('Error verificando token de Apple:', verifyError);
+        return res.status(401).json({
           success: false,
-          message: 'Error al registrar la cuenta del padre con Google',
+          message: 'El token de Apple no es válido o expiró.',
         });
       }
 
-      const token = jwt.sign(
-        {
-          parentId: parentResult.parentId,
-          childrenId: parentResult.childrenId,
-          email: email,
-        },
-        SECRET_KEY || '',
-      );
+      if (!applePayload.emailVerified) {
+        return res.status(401).json({
+          success: false,
+          message: 'El correo no está verificado por Apple.',
+        });
+      }
 
-      return res.status(201).json({
-        success: true,
-        message: 'Registro con Google completado exitosamente',
-        data: { token },
+      const normalizedName =
+        typeof fullName === 'string' && fullName.trim().length > 0
+          ? fullName.trim()
+          : '';
+
+      return await this.completeSocialAuth(res, {
+        provider: 'Apple',
+        email: applePayload.email,
+        fullName: normalizedName,
+        nameKid,
+        ageKid,
       });
     } catch (error) {
       next(error);
@@ -486,6 +563,53 @@ export class AccessCheckoutController {
         data: appVersion,
       });
     } catch (error) {
+      next(error);
+    }
+  }
+
+  async deleteAccount(req: Request, res: Response, next: NextFunction) {
+    try {
+      const authHeader = req.headers.authorization;
+      const token =
+        authHeader && authHeader.startsWith('Bearer ')
+          ? authHeader.substring(7)
+          : null;
+
+      if (!token) {
+        return res.status(401).json({
+          success: false,
+          message: 'No autorizado.',
+          errorCode: 'UNAUTHORIZED',
+        });
+      }
+
+      const decoded = decodeToken(token);
+      if (!decoded?.parentId || !decoded?.email) {
+        return res.status(401).json({
+          success: false,
+          message: 'Error autenticando Token, faltan datos.',
+          errorCode: 'INVALID_TOKEN',
+        });
+      }
+
+      const result = await this.deleteParentAccount.execute(
+        Number(decoded.parentId),
+      );
+
+      if (!result.deleted) {
+        return res.status(404).json({
+          success: false,
+          message: 'No se encontró la cuenta solicitada.',
+          errorCode: 'ACCOUNT_NOT_FOUND',
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Cuenta y datos familiares eliminados correctamente.',
+      });
+    } catch (error) {
+      logger.error('Error en deleteAccount:', error);
       next(error);
     }
   }
